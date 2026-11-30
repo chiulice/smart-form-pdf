@@ -6,35 +6,48 @@ from fpdf import FPDF
 TAIWAN_TZ = timezone(timedelta(hours=8))
 
 class BusinessReportPDF(FPDF):
-    """固定版面 A4 業務申請與評估單 PDF 生成器"""
+    """固定版面 A4 業務申請與評估單 PDF 生成器（含浮水印與授權編號溯源）"""
     
-    def __init__(self, font_path: str, bold_font_path: str = None):
+    def __init__(self, font_path: str, bold_font_path: str = None, user_id: str = "SYSTEM"):
         super().__init__(orientation="P", unit="mm", format="A4")
         self.set_auto_page_break(auto=False, margin=15)
         self.font_path = font_path
         self.bold_font_path = bold_font_path if bold_font_path and os.path.exists(bold_font_path) else font_path
+        self.user_id = str(user_id).strip() if user_id else "SYSTEM"
+        self.generated_time_str = datetime.now(TAIWAN_TZ).strftime("%Y-%m-%d %H:%M:%S")
         
         # 註冊繁體中文字型
         self.add_font("NotoSansTC", "", self.font_path)
         self.add_font("NotoSansTC", "B", self.bold_font_path)
         
     def header(self):
-        # 頂部裝飾條
+        # 1. 底層防偽傾斜浮水印（溯源追蹤）
+        with self.rotation(35, x=105, y=148):
+            self.set_font("NotoSansTC", "B", 26)
+            # 極淡灰水印色，不影響前景色閱讀
+            self.set_text_color(230, 235, 243)
+            wm_text = f"授權編號：{self.user_id} ｜ 內部專用"
+            self.text(32, 142, wm_text)
+            self.set_font("NotoSansTC", "", 14)
+            self.set_text_color(238, 242, 246)
+            self.text(48, 155, f"產出時間：{self.generated_time_str} (UTC+8)")
+
+        # 2. 頂部裝飾條
         self.set_fill_color(30, 64, 120)  # 深商務藍
         self.rect(0, 0, 210, 8, "F")
         
-        # 大標題
+        # 3. 大標題
         self.set_font("NotoSansTC", "B", 18)
         self.set_text_color(30, 41, 59)
         self.set_y(15)
         self.cell(0, 10, "標準化業務申請／評估單", border=0, align="C", new_x="LMARGIN", new_y="NEXT")
         
-        # 副標題 / 識別標記
+        # 4. 副標題 / 識別標記
         self.set_font("NotoSansTC", "", 9)
         self.set_text_color(100, 116, 139)
         self.cell(0, 5, "BUSINESS APPLICATION & EVALUATION FORM", border=0, align="C", new_x="LMARGIN", new_y="NEXT")
         
-        # 分隔線
+        # 5. 分隔線
         self.set_draw_color(203, 213, 225)
         self.set_line_width(0.6)
         self.line(15, 33, 195, 33)
@@ -47,20 +60,20 @@ class BusinessReportPDF(FPDF):
         self.set_line_width(0.4)
         self.line(15, 277, 195, 277)
         
-        # 產出時間（台灣時區 UTC+8）與系統識別
-        now_tw = datetime.now(TAIWAN_TZ).strftime("%Y-%m-%d %H:%M:%S")
+        # 授權編號溯源、產出時間（台灣時區 UTC+8）與系統識別
         self.set_y(-18)
         self.set_font("NotoSansTC", "", 8)
-        self.set_text_color(148, 163, 184)
+        self.set_text_color(140, 150, 165)
         self.set_x(15)
-        self.cell(100, 5, f"產出時間 (UTC+8): {now_tw} ｜ 系統自動存檔防呆單據", border=0, align="L")
+        info_str = f"授權編號：{self.user_id} ｜ 產出時間 (UTC+8)：{self.generated_time_str} ｜ 系統自動存檔防呆單據"
+        self.cell(140, 5, info_str, border=0, align="L")
         
         # 頁碼
-        self.set_x(15)
-        self.cell(180, 5, f"頁碼 {self.page_no()} / {{nb}}", border=0, align="R")
+        self.set_x(155)
+        self.cell(40, 5, f"頁碼 {self.page_no()} / {{nb}}", border=0, align="R")
 
 
-def generate_fixed_pdf(form_data: dict) -> bytes:
+def generate_fixed_pdf(form_data: dict, user_id: str = "SYSTEM") -> bytes:
     """
     將表單資料精準繪製於固定版面 A4 PDF 中，並回傳 bytes。
     
@@ -72,6 +85,7 @@ def generate_fixed_pdf(form_data: dict) -> bytes:
     - estimated_amount: 預估金額 (萬元)
     - urgency_level: 緊急程度
     - remarks: 補充說明與備註事項
+    - user_id: 授權登入編號（用於頁尾與浮水印溯源）
     """
     current_dir = os.path.dirname(os.path.abspath(__file__))
     font_path = os.path.join(current_dir, "assets", "fonts", "NotoSansTC-Regular.ttf")
@@ -80,7 +94,8 @@ def generate_fixed_pdf(form_data: dict) -> bytes:
     if not os.path.exists(font_path):
         raise FileNotFoundError(f"找不到必要字型檔：{font_path}")
         
-    pdf = BusinessReportPDF(font_path=font_path, bold_font_path=bold_font_path)
+    actual_user_id = form_data.get("user_id", user_id)
+    pdf = BusinessReportPDF(font_path=font_path, bold_font_path=bold_font_path, user_id=actual_user_id)
     pdf.alias_nb_pages()
     pdf.add_page()
     
@@ -90,7 +105,6 @@ def generate_fixed_pdf(form_data: dict) -> bytes:
     total_width = 180.0
     
     # 欄寬設計 (A/B 雙欄對稱設計)
-    # 標籤欄 32mm, 數值欄 58mm => 單組 90mm，兩組恰好 180mm
     label_w1 = 32.0
     val_w1 = 58.0
     label_w2 = 32.0
