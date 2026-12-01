@@ -33,42 +33,46 @@ def get_auth_config():
         
     salt = auth_sec.get("secret_salt", "SmartFormSalt2026")
     admin_code = auth_sec.get("admin_code", "ADMIN-888")
+    admin_password = auth_sec.get("admin_password", "admin888")
     
     # 使用者列表字典：{"USER001": {"name": "測試員工A", "expires_at": "2026-12-31"}}
-    # 支援字典或 TOML table
-    users = auth_sec.get("users", {
-        "VIP-001": {"name": "核心專案代表", "expires_at": "2029-12-31"},
-        "DEMO-USER": {"name": "試用訪客", "expires_at": "2026-12-31"}
-    })
+    # 支援 [auth.users] 或頂層 [users]
+    users = auth_sec.get("users")
+    if users is None:
+        try:
+            users = st.secrets.get("users")
+        except Exception:
+            users = None
+    if users is None:
+        users = {
+            "VIP-001": {"name": "核心專案代表", "expires_at": "2029-12-31"},
+            "DEMO-USER": {"name": "試用訪客", "expires_at": "2026-12-31"}
+        }
     
-    return salt, admin_code, users
+    return salt, admin_code, admin_password, users
 
-def verify_credentials(user_id_input: str, dynamic_code_input: str):
+def verify_credentials(user_id_input: str, password_input: str):
     """
-    三重驗證邏輯：
-    1. 核對編號是否存在於 users 或為 admin_code
-    2. 比對目前台灣時間是否超過到期日
-    3. 比對今日 6 碼動態密碼
+    分流驗證邏輯：
+    - 系統管理員 (admin_code)：直接比對固定主密碼 (admin_password)，無須計算每日動態密碼
+    - 一般受邀使用者 (users)：嚴格核對 1. 編號存在 2. 未超過到期日 (UTC+8) 3. 今日 6 碼動態密碼
     """
-    salt, admin_code, users = get_auth_config()
+    salt, admin_code, admin_password, users = get_auth_config()
     today_str = get_today_tw_str()
     today_dt = datetime.strptime(today_str, "%Y-%m-%d").date()
     expected_code = compute_daily_dynamic_code(salt, today_str)
 
     uid = user_id_input.strip()
-    code = dynamic_code_input.strip().upper()
+    pwd_raw = password_input.strip()
 
-    # 1. 檢查動態密碼是否正確（每日 00:00 自動更換）
-    if code != expected_code:
-        return False, "❌ 今日動態密碼錯誤或已失效，請確認輸入（不分大小寫）。", None, False
+    # 1. 系統管理員分流驗證：允許直接使用固定主密碼登入
+    if uid.upper() == str(admin_code).strip().upper():
+        if pwd_raw == str(admin_password).strip():
+            user_info = {"name": "系統管理員", "expires_at": "永久有效"}
+            return True, "驗證成功", user_info, True
+        return False, "❌ 管理員主密碼錯誤，請重新確認！", None, False
 
-    # 2. 檢查是否為管理員
-    if uid.upper() == admin_code.upper():
-        user_info = {"name": "系統管理員", "expires_at": "永久有效"}
-        return True, "驗證成功", user_info, True
-
-    # 3. 檢查編號是否存在於清單中
-    # 支援大小寫不敏感比對
+    # 2. 一般受邀使用者：核對編號是否存在於清單中（大小寫不敏感）
     matched_key = None
     for k in users.keys():
         if k.strip().upper() == uid.upper():
@@ -80,23 +84,26 @@ def verify_credentials(user_id_input: str, dynamic_code_input: str):
 
     user_info = users[matched_key]
     if isinstance(user_info, str):
-        # 簡易格式：到期日字串
         exp_date_str = user_info
         display_name = matched_key
-    elif isinstance(user_info, dict):
+    elif isinstance(user_info, dict) or hasattr(user_info, "get"):
         exp_date_str = user_info.get("expires_at", "2099-12-31")
         display_name = user_info.get("name", matched_key)
     else:
         exp_date_str = "2099-12-31"
         display_name = matched_key
 
-    # 4. 檢查到期日（比對台灣時間當日）
+    # 3. 檢查到期日（比對台灣時間當日）
     try:
         exp_dt = datetime.strptime(exp_date_str, "%Y-%m-%d").date()
         if today_dt > exp_dt:
             return False, f"⚠️ 該專屬編號已於 {exp_date_str} 截止授權，無法進入系統！", None, False
     except ValueError:
         pass  # 格式非 YYYY-MM-DD 則略過或視為永久有效
+
+    # 4. 嚴格檢查今日 6 碼動態密碼（每日 00:00 自動更換）
+    if pwd_raw.upper() != expected_code:
+        return False, "❌ 今日動態密碼錯誤或已失效，請確認輸入（不分大小寫）。", None, False
 
     return True, "驗證成功", {"name": display_name, "expires_at": exp_date_str}, False
 
@@ -111,13 +118,10 @@ def check_auth() -> bool:
     st.markdown("""
         <div style="text-align: center; margin-top: 30px; margin-bottom: 20px;">
             <h2 style="color: #1E3A8A; margin-bottom: 6px;">🔐 標準化業務表單系統・三合一動態門禁</h2>
-            <p style="color: #64748B; font-size: 14px;">請輸入您的授權編號與今日動態通行碼</p>
+            <p style="color: #64748B; font-size: 14px;">請輸入您的授權編號與通行密碼</p>
         </div>
     """, unsafe_allow_html=True)
 
-    salt, admin_code, _ = get_auth_config()
-    today_str = get_today_tw_str()
-    
     col1, col2, col3 = st.columns([1, 2.4, 1])
     with col2:
         with st.form("dynamic_auth_form", clear_on_submit=False):
@@ -127,16 +131,16 @@ def check_auth() -> bool:
                 help="請輸入分配給您的專屬編號"
             )
             dynamic_code_input = st.text_input(
-                "今日動態密碼 (6碼)",
+                "今日動態密碼 (6碼) ／ 管理員主密碼",
                 type="password",
-                placeholder="請輸入今日 6 碼動態密碼",
-                help="每日 00:00 (UTC+8) 自動換新"
+                placeholder="受邀人請輸入今日 6 碼動態碼；管理員請輸入主密碼",
+                help="一般用戶每日 00:00 (UTC+8) 自動換新；管理員可直接使用固定主密碼登入"
             )
             submit_btn = st.form_submit_button("驗證身分並開啟表單", use_container_width=True, type="primary")
 
             if submit_btn:
                 if not user_id_input or not dynamic_code_input:
-                    st.error("⚠️ 請完整輸入「專屬編號」與「今日動態密碼」！")
+                    st.error("⚠️ 請完整輸入「專屬編號」與「密碼」！")
                 else:
                     success, msg, u_info, is_admin = verify_credentials(user_id_input, dynamic_code_input)
                     if success:
@@ -151,7 +155,7 @@ def check_auth() -> bool:
                     else:
                         st.error(msg)
                         
-        st.caption("ℹ️ 本系統採用時效溯源防偽機制，每日 00:00 自動更換動態密碼。")
+        st.caption("ℹ️ 本系統採用時效溯源防偽機制，一般用戶每日 00:00 自動更換動態密碼。")
     return False
 
 # 門禁檢查未通過時中斷後續邏輯
@@ -160,7 +164,7 @@ if not check_auth():
 
 # 4. 系統主畫面（登入後）
 current_user = st.session_state["auth_user"]
-salt, admin_code, _ = get_auth_config()
+salt, admin_code, _, _ = get_auth_config()
 today_str = get_today_tw_str()
 today_dynamic_code = compute_daily_dynamic_code(salt, today_str)
 
